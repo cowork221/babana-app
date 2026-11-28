@@ -56,6 +56,12 @@ input,select{font:inherit;padding:10px;border:1px solid var(--line);border-radiu
 .lbl .code{font-weight:800;font-size:13px}
 .lbl .pick{display:flex;justify-content:center;align-items:center;gap:4px;font-size:11px;margin-bottom:2px}
 .lbl.off{opacity:.35}
+.lbl .var{font-weight:800;font-size:15px;background:#1F2A4A;color:#fff;border-radius:4px;padding:2px 4px;margin:2px 0}
+.vrow{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px dashed var(--line);padding:6px 0 4px;margin-top:4px}
+.vrow .vn{font-weight:700}
+.vrow .vs{font-weight:800;font-size:18px;color:var(--navy);min-width:36px;text-align:right}
+.tag.alert{background:var(--ngbg);color:var(--ng);font-weight:700}
+@media print{.lbl .var{background:none!important;color:#000!important;border:2px solid #000}}
 @media print{.lbl.off{display:none!important}.lbl .pick{display:none!important}}
 @media print{header,nav,.noprint{display:none!important}main{padding:0;max-width:none}.page{display:none!important}#page-labels{display:block!important}.card{border:0;padding:0}}
 </style>
@@ -270,24 +276,53 @@ async function shipScan(code){
       if(!d.unit){beep(false);$('res-ship').innerHTML='<div class="res ng">「'+esc(code)+'」は出荷用（販売コード）ではありません。セットや単品のQRを読んでください。</div>';return;}
       beep(true);
       $('res-ship').innerHTML='<div class="res warn"><div class="name">'+esc(d.name)+'</div>'+
-        '<div>'+esc(d.unit.label)+'（入数'+d.unit.qty+'）／在庫 '+d.stock+'</div>'+
+        (d.unit.variant?'<div style="font-size:18px;font-weight:800">柄・色：'+esc(d.unit.variant)+'</div>':'')+((d.unit.partStocks||[]).length>1?'<div class="muted">'+d.unit.partStocks.map(function(x){return esc(x.name)+' '+x.stock;}).join('／')+'</div>':'')+'<div>'+esc(d.unit.label)+'（入数'+d.unit.qty+'）／在庫 '+(d.unit.vstock!==null&&d.unit.vstock!==undefined?d.unit.vstock+'（'+esc(d.unit.variant)+'）':d.stock)+'</div>'+
         '<div class="row" style="margin-top:8px"><input type="number" id="shipSets" value="1" min="1" style="width:90px"><span class="muted">セット</span>'+
         '<button class="btn ok" style="flex:1" onclick="doShip(\''+esc(code)+'\',$(\'shipSets\').value,false)">出荷する</button></div></div>';
     }
   }catch(e){beep(false);$('res-ship').innerHTML='<div class="res ng">'+esc(e.message)+'</div>';}
   finally{cam.busy=false;}
 }
-async function doShip(code,sets,force){
-  var r=await api({action:'ship',code:code,sets:sets,force:force?'1':'0'});
+var LAST_PICK=null;
+// 「どれか」の色を選ぶ画面
+function renderPick(d){
+  var rec=d.recommend||{};
+  var h='<div class="res warn"><div class="name">'+esc(d.label)+(d.sets>1?' ×'+d.sets:'')+'</div>'+
+    (d.fixed.length?'<div class="muted">必ず入れる：'+d.fixed.map(function(x){return esc(x.name)+' '+x.qty;}).join('・')+'</div>':'')+
+    '<div style="margin-top:6px;font-weight:700">ほかに '+d.choose+' つ選んでください（おすすめが入っています）</div>'+
+    d.pool.map(function(p,i){return '<div class="row" style="margin-top:6px"><span style="flex:1;font-weight:700">'+esc(p.name)+' <span class="muted">在庫 '+p.stock+'</span></span>'+
+      '<button class="btn g" style="padding:6px 12px" onclick="pickStep('+i+',-1)">−</button>'+
+      '<input type="number" min="0" class="pk" data-i="'+i+'" value="'+(rec[p.name]||0)+'" style="width:64px;text-align:center" oninput="pickSum()">'+
+      '<button class="btn g" style="padding:6px 12px" onclick="pickStep('+i+',1)">＋</button></div>';}).join('')+
+    '<div class="row" style="margin-top:10px"><span id="pkSum" style="flex:1;font-weight:700"></span>'+
+    '<button class="btn ok" style="flex:1" id="pkGo">出荷する</button></div></div>';
+  $('res-ship').innerHTML=h;
+  PICK_CTX=d;pickSum();
+  $('pkGo').onclick=function(){
+    var pick={},sum=0;
+    document.querySelectorAll('.pk').forEach(function(inp){var n=Number(inp.value||0);var nm=PICK_CTX.pool[Number(inp.dataset.i)].name;if(n>0){pick[nm]=n;sum+=n;}});
+    if(sum!==PICK_CTX.choose){toast('選んだ数の合計を '+PICK_CTX.choose+' にしてください',true);return;}
+    doShip(PICK_CTX.code,PICK_CTX.sets,false,pick);
+  };
+}
+var PICK_CTX=null;
+function pickStep(i,d){var inp=document.querySelector('.pk[data-i="'+i+'"]');inp.value=Math.max(0,Number(inp.value||0)+d);pickSum();}
+function pickSum(){var sum=0;document.querySelectorAll('.pk').forEach(function(inp){sum+=Number(inp.value||0);});var el=$('pkSum');if(el){el.textContent='選んだ数 '+sum+'／'+PICK_CTX.choose;el.style.color=sum===PICK_CTX.choose?'var(--ok)':'var(--ng)';}}
+async function doShip(code,sets,force,pick){
+  var params={action:'ship',code:code,sets:sets,force:force?'1':'0'};
+  if(pick){params.pick=JSON.stringify(pick);LAST_PICK=pick;}else if(!force){LAST_PICK=null;}
+  if(force&&LAST_PICK&&!pick){params.pick=JSON.stringify(LAST_PICK);}
+  var r=await api(params);
+  if(r.status==='pick'){beep(true);renderPick(r.data);return;}
   if(r.status==='short'){
     beep(false);
-    $('res-ship').innerHTML='<div class="res ng"><b>在庫が足りません</b><div>必要 '+r.data.need+'／在庫 '+r.data.stock+'</div>'+
+    $('res-ship').innerHTML='<div class="res ng"><b>在庫が足りません</b>'+(r.data.shorts||[{variant:r.data.variant,need:r.data.need,stock:r.data.stock}]).map(function(x){return '<div>'+(x.variant?esc(x.variant)+'：':'')+'必要 '+x.need+'／在庫 '+x.stock+'</div>';}).join('')+''+
       '<div class="muted">実物があるなら、在庫の数がずれています。このまま出荷して、あとで棚卸で直せます。</div>'+
       '<button class="btn ng" style="margin-top:8px" onclick="doShip(\''+esc(code)+'\','+Number(sets)+',true)">それでも出荷する</button></div>';
     return;
   }
   var d=r.data;beep(true);
-  $('res-ship').innerHTML='<div class="res ok"><b>出荷：'+esc(d.label)+(d.sets>1?' ×'+d.sets:'')+'（−'+d.out+'）</b><div>'+esc(d.sku)+' の在庫 → <span style="font-weight:800">'+d.stock+'</span></div>'+
+  $('res-ship').innerHTML='<div class="res ok"><b>出荷：'+(d.variant&&!((d.partStocks||[]).length>1)?esc(d.variant)+' ':'')+esc(d.label)+(d.sets>1?' ×'+d.sets:'')+'（−'+d.out+'）</b><div>'+((d.partStocks||[]).length>1?d.partStocks.map(function(x){return esc(x.name)+(x.out?' −'+x.out:'')+' → <b>'+x.stock+'</b>';}).join('／')+'<br>':(d.vstock!==null&&d.vstock!==undefined?esc(d.variant)+' の在庫 → <span style="font-weight:800">'+d.vstock+'</span>／':''))+esc(d.sku)+' の在庫合計 → <span style="font-weight:800">'+d.stock+'</span></div>'+
     '<div class="row" style="margin-top:8px"><button class="btn p" style="flex:1" onclick="toggleCam(\'ship\')">📷 次を読む</button><button class="btn g" onclick="undo(\''+esc(d.id)+'\',\'ship\')">取り消す</button></div></div>';
   loadRecent();
 }
@@ -302,7 +337,7 @@ async function loadRecent(){
     var list=(await api({action:'recent',n:15})).data;
     $('recent').innerHTML=list.length?list.map(function(l){
       var q=Number(l.qty)||0;
-      return '<div class="log"><span class="muted" style="min-width:76px">'+esc(l.time)+'</span><span class="tag">'+esc(l.type)+'</span><span style="flex:1">'+esc(l.code)+'</span><span class="q '+(q>=0?'plus':'minus')+'">'+(q>0?'+':'')+q+'</span>'+
+      return '<div class="log"><span class="muted" style="min-width:76px">'+esc(l.time)+'</span><span class="tag">'+esc(l.type)+'</span><span style="flex:1">'+esc(l.code)+(l.variant?' <b>'+esc(l.variant)+'</b>':'')+'</span><span class="q '+(q>=0?'plus':'minus')+'">'+(q>0?'+':'')+q+'</span>'+
         (String(l.type).indexOf('取消')<0?'<button class="btn g" style="padding:4px 8px;font-size:11px" onclick="undo(\''+esc(l.id)+'\')">取消</button>':'')+'</div>';
     }).join(''):'<div class="muted">まだ記録はありません</div>';
   }catch(e){$('recent').innerHTML='<div class="muted">'+esc(e.message)+'</div>';}
@@ -319,7 +354,17 @@ async function recvScan(code){
       h+='<div style="margin-top:8px">未入荷の発注がありません。先に仕入履歴に発注を書いてから、もう一度読んでください。</div>';
     }else{
       h+=d.pending.map(function(p){
-        return '<div class="pend"><div><b>発注 '+esc(p.date)+'</b>　'+esc(p.supplier)+(p.expiry?'　期限 '+esc(p.expiry):'')+'</div>'+
+        var head='<div class="pend"><div><b>発注 '+esc(p.date)+'</b>　'+esc(p.supplier)+(p.expiry?'　期限 '+esc(p.expiry):'')+'</div>';
+        if(d.hasVariants){
+          var names=d.variants.map(function(v){return v.name;});
+          RECV_VARS[p.row]=names;
+          return head+'<div class="muted" style="margin-top:6px">発注 '+p.qty+'。柄・色ごとに届いた数を入れてください（ない柄は0のまま）</div>'+
+            names.map(function(n,i){return '<div class="row" style="margin-top:6px"><span style="flex:1;font-weight:700">'+esc(n)+'</span><input type="number" min="0" class="rqv" data-row="'+p.row+'" data-i="'+i+'" value="0" style="width:90px" oninput="recvSum('+p.row+','+p.qty+')"></div>';}).join('')+
+            '<div class="row" style="margin-top:6px"><span style="flex:1" class="muted">柄・色なし（分けない分）</span><input type="number" min="0" class="rqv" data-row="'+p.row+'" data-i="-1" value="0" style="width:90px" oninput="recvSum('+p.row+','+p.qty+')"></div>'+
+            '<div class="row" style="margin-top:8px"><span id="rsum'+p.row+'" style="flex:1;font-weight:700">合計 0／発注 '+p.qty+'</span>'+
+            '<button class="btn ok" style="flex:1" onclick="doRecvVar('+p.row+','+p.qty+')">検品OK・入荷</button></div></div>';
+        }
+        return head+
           '<div class="row" style="margin-top:6px"><span class="muted" style="white-space:nowrap">発注 '+p.qty+'／届いた数</span><input type="number" min="0" id="rq'+p.row+'" value="'+p.qty+'" style="width:90px">'+
           '<button class="btn ok" style="flex:1" onclick="doRecv('+p.row+','+p.qty+')">検品OK・入荷</button></div></div>';
       }).join('');
@@ -327,6 +372,28 @@ async function recvScan(code){
     $('res-recv').innerHTML=h+'</div>';
   }catch(e){beep(false);$('res-recv').innerHTML='<div class="res ng">'+esc(e.message)+'</div>';}
   finally{cam.busy=false;}
+}
+var RECV_VARS={};
+function recvSplit(row){
+  var names=RECV_VARS[row]||[],split={},sum=0,bad=false;
+  document.querySelectorAll('.rqv[data-row="'+row+'"]').forEach(function(inp){
+    var n=Number(inp.value||0);if(!(n>=0)||Math.floor(n)!==n)bad=true;
+    var i=Number(inp.dataset.i),k=i<0?'':names[i];
+    if(n>0){split[k]=(split[k]||0)+n;sum+=n;}
+  });
+  return {split:split,sum:sum,bad:bad};
+}
+function recvSum(row,ordered){var r=recvSplit(row);var el=$('rsum'+row);if(el)el.textContent='合計 '+r.sum+'／発注 '+ordered;}
+async function doRecvVar(row,ordered){
+  var r=recvSplit(row);
+  if(r.bad){toast('0以上の整数で入れてください',true);return;}
+  if(r.sum!==ordered&&!confirm('発注 '+ordered+' に対して届いた数の合計が '+r.sum+' です。この数で入荷しますか？（差異として記録されます）'))return;
+  try{
+    var d=(await api({action:'receive',row:row,qty:r.sum,split:JSON.stringify(r.split)})).data;beep(true);
+    var detail=Object.keys(r.split).map(function(k){return (k||'柄・色なし')+' +'+r.split[k];}).join('、');
+    $('res-recv').innerHTML='<div class="res ok"><b>入荷：'+esc(d.sku)+'（+'+d.qty+'）</b><div class="muted">'+esc(detail)+'</div><div>在庫合計 → <span style="font-weight:800">'+d.stock+'</span>'+(d.diff?'　<span class="tag">差異 '+(d.diff>0?'+':'')+d.diff+'</span>':'')+'</div>'+
+      (d.id?'<button class="btn g" style="margin-top:8px" onclick="undo(\''+esc(d.id)+'\',\'recv\')">取り消す（この入荷をまとめて）</button>':'')+'</div>';
+  }catch(e){beep(false);toast(e.message,true);}
 }
 async function doRecv(row,ordered){
   var q=Number($('rq'+row).value);
@@ -349,15 +416,38 @@ function renderStock(){
   var q=$('q').value.trim().toLowerCase();
   var list=STOCK.filter(function(s){return !q||(s.name+s.sku).toLowerCase().indexOf(q)>=0;});
   $('stockList').innerHTML=list.length?list.map(function(s){
-    return '<div class="item"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="name">'+esc(s.name)+'</div><div class="muted">'+esc(s.sku)+(s.status?'／'+esc(s.status):'')+(s.pending?'／未入荷 '+s.pending:'')+'</div></div><div class="stock">'+s.stock+'</div></div>'+
-      '<div>'+s.units.map(function(u){return '<span class="tag">'+esc(u.label)+'：あと'+u.canMake+'</span>';}).join('')+'</div>'+
-      '<button class="btn g" style="margin-top:6px;padding:6px 10px;font-size:12px" onclick="adjust(\''+esc(s.sku)+'\','+s.stock+')">棚卸（実数を入れる）</button></div>';
+    var head='<div class="item"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="name">'+esc(s.name)+'</div><div class="muted">'+esc(s.sku)+(s.status?'／'+esc(s.status):'')+(s.pending?'／未入荷 '+s.pending:'')+'</div>'+
+      (s.needOrder?'<span class="tag alert">発注目安（発注点 '+s.reorderPoint+'）</span>':'')+'</div><div class="stock">'+s.stock+'</div></div>';
+    var unitTag=function(u){return '<span class="tag">'+esc(u.label||'(販売名なし)')+'：あと'+u.canMake+'</span>';};
+    var btn=function(now,vmode,v,txt,small){return '<button class="btn g" style="'+(small?'padding:5px 8px;font-size:11px':'margin-top:6px;padding:6px 10px;font-size:12px')+'" data-sku="'+esc(s.sku)+'" data-now="'+now+'" data-vmode="'+(vmode?'1':'')+'" data-v="'+esc(v||'')+'" onclick="adjustBtn(this)">'+txt+'</button>';};
+    if(!s.hasVariants){
+      return head+'<div>'+s.units.map(unitTag).join('')+'</div>'+btn(s.stock,false,'','棚卸（実数を入れる）')+'</div>';
+    }
+    var vh=s.variants.map(function(v){
+      var us=s.units.filter(function(u){return u.variant===v.name;});
+      return '<div class="vrow"><div><div class="vn">'+esc(v.name)+'</div><div>'+us.map(unitTag).join('')+'</div></div>'+
+        '<div class="row" style="width:auto"><span class="vs">'+v.stock+'</span>'+btn(v.stock,true,v.name,'棚卸',true)+'</div></div>';
+    }).join('');
+    var mixed=s.units.filter(function(u){return u.mixed||(u.parts||[]).length>1;});
+    if(mixed.length){
+      vh+='<div class="vrow"><div><div class="vn">色を混ぜたセット</div><div>'+mixed.map(unitTag).join('')+'</div></div></div>';
+    }
+    var plain=s.units.filter(function(u){return !u.variant;});
+    if(s.free!==0||plain.length){
+      vh+='<div class="vrow"><div><div class="vn muted">柄・色なし</div><div>'+plain.map(unitTag).join('')+'</div></div>'+
+        '<div class="row" style="width:auto"><span class="vs">'+s.free+'</span>'+btn(s.free,true,'','棚卸',true)+'</div></div>';
+    }
+    return head+vh+'</div>';
   }).join(''):'<div class="muted">該当なし</div>';
 }
-async function adjust(sku,now){
-  var v=prompt(sku+' の実際の数（今の帳簿：'+now+'）');if(v===null)return;
+function adjustBtn(b){adjust(b.dataset.sku,Number(b.dataset.now),b.dataset.vmode==='1',b.dataset.v);}
+async function adjust(sku,now,vmode,variant){
+  var what=vmode?(variant?'「'+variant+'」':'「柄・色なし」の分'):'';
+  var v=prompt(sku+' '+what+'の実際の数（今の帳簿：'+now+'）');if(v===null)return;
   var n=Number(v);if(!(n>=0)||Math.floor(n)!==n){toast('0以上の整数で入れてください',true);return;}
-  try{var d=(await api({action:'adjust',sku:sku,actual:n,memo:'棚卸'})).data;toast(d.diff?'調整しました（'+(d.diff>0?'+':'')+d.diff+'）':'ずれはありません');loadStock();}
+  var params={action:'adjust',sku:sku,actual:n,memo:'棚卸'};
+  if(vmode){params.vmode='1';params.variant=variant||'';}
+  try{var d=(await api(params)).data;toast(d.diff?'調整しました（'+(d.diff>0?'+':'')+d.diff+'）':'ずれはありません');loadStock();}
   catch(e){toast(e.message,true);}
 }
 
@@ -372,13 +462,13 @@ function renderLabels(){
   var k=$('lblKind').value,list=[],q=(($('lblQ')||{}).value||'').trim().toLowerCase();
   if(k!=='units')list=list.concat(LABELS.items);
   if(k!=='items')list=list.concat(LABELS.units);
-  if(q)list=list.filter(function(l){return (String(l.code)+' '+String(l.sub||'')+' '+String(l.title)).toLowerCase().indexOf(q)>=0;});
+  if(q)list=list.filter(function(l){return (String(l.code)+' '+String(l.variant||'')+' '+String(l.sub||'')+' '+String(l.title)).toLowerCase().indexOf(q)>=0;});
   var sh=$('labelSheet');sh.innerHTML='';
   if(!list.length){sh.innerHTML='<div class="muted">該当するラベルがありません</div>';return;}
   list.forEach(function(l){
     var on=PICK[l.code]!==false;
     var d=document.createElement('div');d.className='lbl'+(on?'':' off');
-    d.innerHTML='<label class="pick"><input type="checkbox"'+(on?' checked':'')+'> 印刷する</label><div class="muted" style="font-size:9px">'+esc(l.kind)+'</div><div class="qr"></div><div class="code">'+esc(l.code)+'</div>'+(l.sub?'<div style="font-weight:700">'+esc(l.sub)+'</div>':'')+'<div>'+esc(String(l.title).slice(0,28))+'</div>';
+    d.innerHTML='<label class="pick"><input type="checkbox"'+(on?' checked':'')+'> 印刷する</label><div class="muted" style="font-size:9px">'+esc(l.kind)+'</div><div class="qr"></div><div class="code">'+esc(l.code)+'</div>'+(l.variant?'<div class="var">'+esc(l.variant)+'</div>':'')+(l.sub?'<div style="font-weight:700">'+esc(l.sub)+'</div>':'')+'<div>'+esc(String(l.title).slice(0,28))+'</div>';
     d.querySelector('input').addEventListener('change',function(e){PICK[l.code]=e.target.checked;d.classList.toggle('off',!e.target.checked);});
     sh.appendChild(d);
     new QRCode(d.querySelector('.qr'),{text:l.code,width:96,height:96,correctLevel:QRCode.CorrectLevel.M});
