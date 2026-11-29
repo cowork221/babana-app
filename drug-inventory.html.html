@@ -61,6 +61,9 @@ input,select{font:inherit;padding:10px;border:1px solid var(--line);border-radiu
 .vrow .vn{font-weight:700}
 .vrow .vs{font-weight:800;font-size:18px;color:var(--navy);min-width:36px;text-align:right}
 .tag.alert{background:var(--ngbg);color:var(--ng);font-weight:700}
+.tag.done{background:var(--okbg);color:var(--ok);font-weight:700}
+.openrec{border:2px solid var(--ng);background:var(--ngbg);border-radius:10px;padding:10px;margin-top:8px}
+textarea{font:inherit;padding:10px;border:1px solid var(--line);border-radius:8px;width:100%;min-height:70px}
 @media print{.lbl .var{background:none!important;color:#000!important;border:2px solid #000}}
 @media print{.lbl.off{display:none!important}.lbl .pick{display:none!important}}
 @media print{header,nav,.noprint{display:none!important}main{padding:0;max-width:none}.page{display:none!important}#page-labels{display:block!important}.card{border:0;padding:0}}
@@ -113,6 +116,12 @@ input,select{font:inherit;padding:10px;border:1px solid var(--line);border-radiu
 <section class="page" id="page-stock">
   <div class="card">
     <div class="row"><input id="q" placeholder="商品名・SKUで絞り込み" oninput="renderStock()"><button class="btn g" onclick="loadStock()">更新</button></div>
+    <div class="row" style="margin-top:8px;justify-content:space-between;flex-wrap:wrap">
+      <div id="cntProg" style="font-weight:700"></div>
+      <label class="switch"><input type="checkbox" id="onlyTodo" style="width:auto" onchange="renderStock()"> まだの所だけ表示</label>
+    </div>
+    <div class="muted" style="margin-top:4px">棚卸を押して数えた数を入れると、ずれがなければ「✓済」、ずれがあれば「調査中」になります。調査中は帳簿を変えません。原因を調べて確定したときだけ帳簿が直ります。</div>
+    <div id="openList"></div>
     <div id="stockList" style="margin-top:6px"></div>
   </div>
 </section>
@@ -146,6 +155,26 @@ input,select{font:inherit;padding:10px;border:1px solid var(--line);border-radiu
   <div class="muted" style="margin:10px 0 6px">合言葉（GASのスクリプト プロパティ APP_KEY と同じもの）</div>
   <input id="gasKey" type="password" placeholder="合言葉">
   <div class="row" style="margin-top:10px;justify-content:flex-end"><button class="btn g" onclick="closeGas()">閉じる</button><button class="btn p" onclick="connect()">接続</button></div>
+</div></div>
+<div class="modal" id="resModal"><div class="box">
+  <b>差異の原因を入れて確定</b>
+  <div id="resInfo" style="margin:8px 0"></div>
+  <div class="muted">原因</div>
+  <select id="resCause" onchange="resCauseChanged()">
+    <option value="">選んでください</option>
+    <option>出荷登録漏れ</option>
+    <option>返品戻し</option>
+    <option>入荷数の違い</option>
+    <option>破損・汚損</option>
+    <option>紛失</option>
+    <option value="__recount">数え間違い（この記録を取り消して数え直す）</option>
+    <option>不明</option>
+    <option>その他</option>
+  </select>
+  <div id="resHint" class="muted" style="margin:6px 0"></div>
+  <div class="muted" style="margin-top:6px">メモ（調べたこと・注文番号など）</div>
+  <textarea id="resMemo"></textarea>
+  <div class="row" style="margin-top:10px;justify-content:flex-end"><button class="btn g" onclick="closeRes()">閉じる</button><button class="btn p" id="resGo" onclick="doResolve()">確定する</button></div>
 </div></div>
 <div id="toast"></div>
 <canvas id="cv" style="display:none"></canvas>
@@ -407,48 +436,116 @@ async function doRecv(row,ordered){
 }
 
 // ===== 在庫 =====
-async function loadStock(){
+var CNT={list:[],open:[]},CNT_MAP={};
+var DONE_STATES=['一致','調整済み','解消（調整なし）'];
+async function loadStock(keep){
   if(!GAS){$('stockList').innerHTML='<div class="muted">未接続です</div>';return;}
-  $('stockList').innerHTML='<div class="muted">読み込み中…</div>';
-  try{STOCK=(await api({action:'stock'})).data;renderStock();}catch(e){$('stockList').innerHTML='<div class="muted">'+esc(e.message)+'</div>';}
+  var y=window.scrollY;
+  if(!keep||!STOCK.length)$('stockList').innerHTML='<div class="muted">読み込み中…</div>';
+  try{
+    var rs=await Promise.all([api({action:'stock'}),api({action:'counts'})]);
+    STOCK=rs[0].data;CNT=rs[1].data;buildCnt();renderStock();
+    if(keep)window.scrollTo(0,y);
+  }catch(e){$('stockList').innerHTML='<div class="muted">'+esc(e.message)+'</div>';}
+}
+function buildCnt(){
+  CNT_MAP={};
+  (CNT.list||[]).forEach(function(r){if(r.state!=='取消')CNT_MAP[r.sku+'|'+r.target]=r;});
+}
+// 在庫画面に並ぶ「数える単位」（商品全体／色ごと／柄・色なし）
+function linesOf(s){
+  if(!s.hasVariants)return [{key:s.sku+'|',target:'',vmode:false,variant:'',now:s.stock,label:''}];
+  var ls=s.variants.map(function(v){return {key:s.sku+'|'+v.name,target:v.name,vmode:true,variant:v.name,now:v.stock,label:v.name};});
+  var plain=s.units.filter(function(u){return !u.variant;});
+  if(s.free!==0||plain.length)ls.push({key:s.sku+'|柄・色なし',target:'柄・色なし',vmode:true,variant:'',now:s.free,label:'柄・色なし'});
+  return ls;
+}
+function isDone(key){var r=CNT_MAP[key];return !!(r&&DONE_STATES.indexOf(r.state)>=0);}
+function badge(key){
+  var r=CNT_MAP[key];if(!r)return '';
+  if(DONE_STATES.indexOf(r.state)>=0)return '<span class="tag done">✓済 '+esc(String(r.at).slice(5,10))+(r.state==='調整済み'?'（調整）':'')+'</span>';
+  if(r.state==='調査中')return '<span class="tag alert">調査中 差異'+(r.diff>0?'+':'')+r.diff+'</span><button class="btn ng" style="padding:4px 8px;font-size:11px" data-id="'+esc(r.id)+'" onclick="openRes(this.dataset.id)">原因を入れる</button>';
+  return '';
 }
 function renderStock(){
-  var q=$('q').value.trim().toLowerCase();
+  var q=$('q').value.trim().toLowerCase(),only=$('onlyTodo').checked;
+  // 進み具合（絞り込みに関係なく全体で数える）
+  var total=0,done=0;
+  STOCK.forEach(function(s){linesOf(s).forEach(function(l){total++;if(isDone(l.key))done++;});});
+  var open=CNT.open||[];
+  $('cntProg').innerHTML='今月の棚卸 '+done+'／'+total+(open.length?'　<span style="color:var(--ng)">調査中 '+open.length+'</span>':'');
+  $('openList').innerHTML=open.length?'<div class="openrec"><b>調査中（原因を調べて確定してください）</b>'+open.map(function(r){
+    return '<div class="row" style="justify-content:space-between;margin-top:6px"><div><div style="font-weight:700">'+esc(r.name)+(r.target?'　'+esc(r.target):'')+'</div><div class="muted">'+esc(r.at)+'　帳簿 '+r.book+' → 実数 '+r.actual+'（差異 '+(r.diff>0?'+':'')+r.diff+'）</div></div>'+
+      '<button class="btn ng" style="padding:6px 10px;font-size:12px" data-id="'+esc(r.id)+'" onclick="openRes(this.dataset.id)">原因を入れる</button></div>';
+  }).join('')+'</div>':'';
   var list=STOCK.filter(function(s){return !q||(s.name+s.sku).toLowerCase().indexOf(q)>=0;});
+  if(only)list=list.filter(function(s){return linesOf(s).some(function(l){return !isDone(l.key);});});
+  var unitTag=function(u){return '<span class="tag">'+esc(u.label||'(販売名なし)')+'：あと'+u.canMake+'</span>';};
+  var btn=function(s,l,small){return '<button class="btn g" style="'+(small?'padding:5px 8px;font-size:11px':'margin-top:6px;padding:6px 10px;font-size:12px')+'" data-sku="'+esc(s.sku)+'" data-now="'+l.now+'" data-vmode="'+(l.vmode?'1':'')+'" data-v="'+esc(l.variant)+'" data-label="'+esc(l.label)+'" onclick="countBtn(this)">'+(small?'棚卸':'棚卸（数えた数を入れる）')+'</button>';};
   $('stockList').innerHTML=list.length?list.map(function(s){
+    var lines=linesOf(s);
     var head='<div class="item"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="name">'+esc(s.name)+'</div><div class="muted">'+esc(s.sku)+(s.status?'／'+esc(s.status):'')+(s.pending?'／未入荷 '+s.pending:'')+'</div>'+
       (s.needOrder?'<span class="tag alert">発注目安（発注点 '+s.reorderPoint+'）</span>':'')+'</div><div class="stock">'+s.stock+'</div></div>';
-    var unitTag=function(u){return '<span class="tag">'+esc(u.label||'(販売名なし)')+'：あと'+u.canMake+'</span>';};
-    var btn=function(now,vmode,v,txt,small){return '<button class="btn g" style="'+(small?'padding:5px 8px;font-size:11px':'margin-top:6px;padding:6px 10px;font-size:12px')+'" data-sku="'+esc(s.sku)+'" data-now="'+now+'" data-vmode="'+(vmode?'1':'')+'" data-v="'+esc(v||'')+'" onclick="adjustBtn(this)">'+txt+'</button>';};
     if(!s.hasVariants){
-      return head+'<div>'+s.units.map(unitTag).join('')+'</div>'+btn(s.stock,false,'','棚卸（実数を入れる）')+'</div>';
+      var l=lines[0];
+      return head+'<div>'+s.units.map(unitTag).join('')+'</div><div class="row" style="flex-wrap:wrap">'+btn(s,l,false)+badge(l.key)+'</div></div>';
     }
-    var vh=s.variants.map(function(v){
-      var us=s.units.filter(function(u){return u.variant===v.name;});
-      return '<div class="vrow"><div><div class="vn">'+esc(v.name)+'</div><div>'+us.map(unitTag).join('')+'</div></div>'+
-        '<div class="row" style="width:auto"><span class="vs">'+v.stock+'</span>'+btn(v.stock,true,v.name,'棚卸',true)+'</div></div>';
+    var vh=lines.filter(function(l){return !only||!isDone(l.key);}).map(function(l){
+      var us=l.target==='柄・色なし'?s.units.filter(function(u){return !u.variant;}):s.units.filter(function(u){return u.variant===l.target;});
+      return '<div class="vrow"><div><div class="vn'+(l.target==='柄・色なし'?' muted':'')+'">'+esc(l.label)+'</div><div>'+us.map(unitTag).join('')+badge(l.key)+'</div></div>'+
+        '<div class="row" style="width:auto"><span class="vs">'+l.now+'</span>'+btn(s,l,true)+'</div></div>';
     }).join('');
     var mixed=s.units.filter(function(u){return u.mixed||(u.parts||[]).length>1;});
-    if(mixed.length){
-      vh+='<div class="vrow"><div><div class="vn">色を混ぜたセット</div><div>'+mixed.map(unitTag).join('')+'</div></div></div>';
-    }
-    var plain=s.units.filter(function(u){return !u.variant;});
-    if(s.free!==0||plain.length){
-      vh+='<div class="vrow"><div><div class="vn muted">柄・色なし</div><div>'+plain.map(unitTag).join('')+'</div></div>'+
-        '<div class="row" style="width:auto"><span class="vs">'+s.free+'</span>'+btn(s.free,true,'','棚卸',true)+'</div></div>';
-    }
+    if(mixed.length&&!only)vh+='<div class="vrow"><div><div class="vn">色を混ぜたセット</div><div>'+mixed.map(unitTag).join('')+'</div></div></div>';
     return head+vh+'</div>';
-  }).join(''):'<div class="muted">該当なし</div>';
+  }).join(''):'<div class="muted">'+(only?'全部終わっています':'該当なし')+'</div>';
 }
-function adjustBtn(b){adjust(b.dataset.sku,Number(b.dataset.now),b.dataset.vmode==='1',b.dataset.v);}
-async function adjust(sku,now,vmode,variant){
-  var what=vmode?(variant?'「'+variant+'」':'「柄・色なし」の分'):'';
-  var v=prompt(sku+' '+what+'の実際の数（今の帳簿：'+now+'）');if(v===null)return;
-  var n=Number(v);if(!(n>=0)||Math.floor(n)!==n){toast('0以上の整数で入れてください',true);return;}
-  var params={action:'adjust',sku:sku,actual:n,memo:'棚卸'};
+function countBtn(b){countIn(b.dataset.sku,Number(b.dataset.now),b.dataset.vmode==='1',b.dataset.v,b.dataset.label);}
+async function countIn(sku,now,vmode,variant,label){
+  var v=prompt(sku+(label?' 「'+label+'」':'')+' の数えた数（今の帳簿：'+now+'）');if(v===null)return;
+  v=String(v).trim();var n=Number(v);if(v===''||!(n>=0)||Math.floor(n)!==n){toast('0以上の整数で入れてください',true);return;}
+  var params={action:'count',sku:sku,actual:n};
   if(vmode){params.vmode='1';params.variant=variant||'';}
-  try{var d=(await api(params)).data;toast(d.diff?'調整しました（'+(d.diff>0?'+':'')+d.diff+'）':'ずれはありません');loadStock();}
-  catch(e){toast(e.message,true);}
+  try{
+    var d=(await api(params)).data;
+    if(d.state==='一致'){beep(true);toast('✓ 帳簿と一致しました');}
+    else{beep(false);toast('差異 '+(d.diff>0?'+':'')+d.diff+'。帳簿はまだ変えていません。原因を調べて確定してください',true);}
+    loadStock(true);
+  }catch(e){toast(e.message,true);}
+}
+// ===== 差異の確定 =====
+var RES_ID=null;
+function openRes(id){
+  var r=(CNT.open||[]).find(function(x){return x.id===id;});if(!r){toast('記録が見つかりません。更新してください',true);return;}
+  RES_ID=id;
+  $('resInfo').innerHTML='<div style="font-weight:700">'+esc(r.name)+(r.target?'　'+esc(r.target):'')+'</div><div class="muted">'+esc(r.at)+' に数えた記録</div>'+
+    '<div>帳簿 '+r.book+' → 実数 <b>'+r.actual+'</b>（差異 '+(r.diff>0?'+':'')+r.diff+'）</div>'+
+    '<div class="muted">確定すると、そのときの帳簿を実数 '+r.actual+' に合わせます。原因を直して差異がなくなっていれば、調整はしません。</div>';
+  $('resCause').value='';$('resMemo').value='';resCauseChanged();
+  $('resModal').classList.add('on');
+}
+function closeRes(){$('resModal').classList.remove('on');RES_ID=null;}
+function resCauseChanged(){
+  var c=$('resCause').value,h='',go='確定する';
+  if(c==='出荷登録漏れ')h='先に出荷画面でその商品のQRを読んで、出荷を登録してください。そのあとここで確定すると、差異がなくなっていれば「解消」として記録されます。<br><button class="btn g" style="margin-top:6px;padding:6px 10px;font-size:12px" onclick="closeRes();go(\'ship\')">出荷画面へ</button>';
+  else if(c==='返品戻し')h='返品された商品が戻ってきて、実物が帳簿より多いときに選びます。種別「返品戻し」で記録されます。メモに注文番号を書いておくと、あとで売上の取消と照合できます。';
+  else if(c==='入荷数の違い')h='届いた数が入荷検品で入れた数と違っていたときに選びます。どの入荷か、メモに書いてください。';
+  else if(c==='__recount'){h='この記録を取り消します。帳簿は変わりません。もう一度数えて、棚卸を押して入れ直してください。';go='取り消す';}
+  else if(c==='不明'||c==='その他')h='調べたことを必ずメモに書いてください。';
+  $('resHint').innerHTML=h;$('resGo').textContent=go;
+}
+async function doResolve(){
+  if(!RES_ID)return;
+  var c=$('resCause').value,m=$('resMemo').value.trim();
+  if(!c){toast('原因を選んでください',true);return;}
+  try{
+    if(c==='__recount'){await api({action:'recount',id:RES_ID,memo:m?'数え間違い：'+m:''});toast('取り消しました。数え直して入れてください');}
+    else{
+      var d=(await api({action:'resolve',id:RES_ID,cause:c,memo:m})).data;
+      toast(d.state==='調整済み'?'確定しました（帳簿を'+(d.diff>0?'+':'')+d.diff+'）':'差異はなくなっていました。解消として記録しました');
+    }
+    closeRes();loadStock(true);
+  }catch(e){toast(e.message,true);}
 }
 
 // ===== QRラベル =====
