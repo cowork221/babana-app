@@ -130,6 +130,25 @@ body{font-family:'Noto Sans JP',sans-serif;background:var(--bg);color:var(--tx);
 
 .dot{width:8px;height:8px;border-radius:50%;background:var(--t3);display:inline-block;margin-left:6px}
 .dot.ok{background:var(--gn)}
+/* 棚卸 */
+.iv-bar{position:sticky;top:57px;z-index:30;background:var(--bg);padding:8px 0}
+.iv-prog{background:var(--sf2);border-radius:6px;height:8px;overflow:hidden;margin:6px 0}
+.iv-prog div{background:var(--gn);height:100%;width:0}
+.iv-item{background:var(--sf);border:1px solid var(--bd);border-radius:8px;padding:10px 12px;margin-bottom:6px;display:flex;align-items:center;gap:8px}
+.iv-item.done{border-color:var(--gn)}
+.iv-item.over{border-color:var(--rd)}
+.iv-item.flash{background:#22331f}
+.iv-info{flex:1;min-width:0}
+.iv-qr{font-family:'DM Mono',monospace;font-size:11px;color:var(--ac)}
+.iv-nm{font-size:12px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.iv-lb{font-size:11px;color:var(--t2)}
+.iv-cnt{font-family:'DM Mono',monospace;font-size:15px;font-weight:700;min-width:52px;text-align:center}
+.iv-pm{width:36px;height:36px;border-radius:8px;border:1px solid var(--bd2);background:var(--sf2);color:var(--tx);font-size:18px;cursor:pointer}
+.iv-tag{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;margin-left:4px;background:var(--sf2);color:var(--t2)}
+.iv-tag.gn{color:var(--gn)}.iv-tag.rd{color:var(--rd)}.iv-tag.bl{color:var(--bl)}
+.iv-cause{display:block;width:100%;text-align:left;padding:10px 12px;margin-bottom:6px;border-radius:8px;border:1px solid var(--bd);background:var(--sf2);color:var(--tx);font-size:13px;cursor:pointer;font-family:'Noto Sans JP',sans-serif}
+.iv-cause.sel{border-color:var(--ac);color:var(--ac)}
+.iv-cause small{display:block;color:var(--t2);font-size:11px;margin-top:2px}
 </style>
 </head>
 <body>
@@ -383,6 +402,69 @@ body{font-family:'Noto Sans JP',sans-serif;background:var(--bg);color:var(--tx);
   </div>
 </div>
 
+<!-- ページ：棚卸 -->
+<div class="page" id="page-inv">
+  <div id="ivIdle">
+    <div class="card">
+      <div class="card-t">📋 棚卸</div>
+      <div style="font-size:12px;color:var(--t2);line-height:1.7;margin-bottom:10px">
+        入荷済みで在庫がある商品だけが一覧に出ます。<br>
+        QRを読むたびに1個増えます。QRの紙がないときは検索して＋で数えます（手入力として記録）。<br>
+        全部数えたら「棚卸を締める」。合わない物は調査中になり、原因を付けて確定したときだけ在庫が直ります。
+      </div>
+      <div id="ivLast" style="font-size:12px;color:var(--t2);margin-bottom:10px"></div>
+      <button class="btn btn-primary" onclick="ivStart()">棚卸を始める</button>
+    </div>
+  </div>
+
+  <div id="ivRun" style="display:none">
+    <div class="iv-bar">
+      <div style="display:flex;justify-content:space-between;font-size:12px">
+        <span id="ivProgTxt">—</span><span id="ivStarted" style="color:var(--t3)"></span>
+      </div>
+      <div class="iv-prog"><div id="ivProgBar"></div></div>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-primary btn-sm" id="ivCamBtn" onclick="ivCamToggle()" style="flex:1">📷 QRで数える</button>
+        <button class="btn btn-secondary btn-sm" id="ivTodoBtn" onclick="ivToggleTodo()">まだの物だけ</button>
+        <button class="btn btn-secondary btn-sm" onclick="ivLoad(true)">↻</button>
+      </div>
+      <div id="ivCamArea" style="display:none;margin-top:8px">
+        <video id="ivVideo" style="width:100%;max-height:220px;object-fit:cover;border-radius:10px;background:#000" autoplay muted playsinline></video>
+        <canvas id="ivCanvas" style="display:none"></canvas>
+        <div id="ivLastScan" style="font-size:12px;margin-top:6px;min-height:18px;color:var(--gn)"></div>
+        <div style="font-size:11px;color:var(--t3)">同じQRをもう1回数えるときは、いったんカメラから外してから写してください</div>
+      </div>
+      <input class="fi" type="text" id="ivSearch" placeholder="QR番号・ブランド・商品名で探す（QRの紙がないとき）" oninput="ivRender()" style="margin-top:8px">
+    </div>
+    <div id="ivList"></div>
+    <div id="ivExtra"></div>
+    <button class="btn btn-danger" style="margin-top:12px" onclick="ivCloseAsk()">棚卸を締める</button>
+  </div>
+
+  <div id="ivOpen" style="margin-top:12px"></div>
+</div>
+
+<!-- 棚卸：原因モーダル -->
+<div class="modal-bg" id="ivResModal">
+  <div class="modal">
+    <div class="modal-t">🔍 合わない理由を記録</div>
+    <div id="ivResInfo" style="font-size:12px;margin-bottom:10px"></div>
+    <div id="ivCauses"></div>
+    <div class="form-row" id="ivRecountRow" style="display:none">
+      <label>数え直した数</label>
+      <input class="fi fi-mono" type="number" id="ivRecount" min="0" inputmode="numeric">
+    </div>
+    <div class="form-row">
+      <label>メモ（調べたこと。「不明」「その他」は必須）</label>
+      <input class="fi" type="text" id="ivResMemo">
+    </div>
+    <div class="modal-btns">
+      <button class="mb-cancel" onclick="document.getElementById('ivResModal').classList.remove('show')">あとで</button>
+      <button class="mb-ok" onclick="ivResolve()">確定する</button>
+    </div>
+  </div>
+</div>
+
 <!-- GAS接続モーダル -->
 <div class="modal-bg" id="gasModal">
   <div class="modal">
@@ -412,7 +494,30 @@ body{font-family:'Noto Sans JP',sans-serif;background:var(--bg);color:var(--tx);
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script>
+// QR画像をアプリの中で作る（外部サービスが止まっても印刷できるように）
+// ボタンのonclickに文字を入れるときの安全な書き方（' や " が入った商品名でもボタンが動くように）
+function jsArg(v) {
+  return String(v == null ? '' : v)
+    .replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+    .replace(/\r?\n/g, ' ')
+    .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+function qrDataUrl(text, size) {
+  try {
+    if (window.QRCode) {
+      var tmp = document.createElement('div');
+      new QRCode(tmp, { text: String(text), width: size, height: size, correctLevel: QRCode.CorrectLevel.M });
+      var c = tmp.querySelector('canvas');
+      if (c) return c.toDataURL('image/png');
+      var im = tmp.querySelector('img');
+      if (im && im.src) return im.src;
+    }
+  } catch (e) {}
+  // 予備：ライブラリが読めなかったときだけ外部サービスを使う
+  return 'https://api.qrserver.com/v1/create-qr-code/?size='+size+'x'+size+'&data='+encodeURIComponent(text);
+}
 // ===== 状態 =====
 var GAS_URL = '';
 var variants = [];
@@ -445,6 +550,7 @@ function showPage(id) {
   if (navBtn) navBtn.classList.add('active');
   if (id === 'transit') loadTransit();
   if (id === 'stock') loadStock();
+  if (id === 'inv') ivLoad(); else ivCamStop();
 }
 
 // ===== GAS接続 =====
@@ -528,11 +634,11 @@ function renderStock(data) {
     var totalQty = g.variants.reduce(function(s,v){return s+v.currentQty;},0);
     var variants = g.variants.map(function(v) {
       var label = [v.size,v.color].filter(Boolean).join(' / ') || 'サイズ・カラー未設定';
-      var sl=label.replace(/'/g,"&#39;"), sb=g.brand.replace(/'/g,"&#39;"), sn=g.name.replace(/'/g,"&#39;");
+      var sl=jsArg(label), sb=jsArg(g.brand), sn=jsArg(g.name);
       return '<div style="display:flex;align-items:center;gap:6px;margin-bottom:5px">'
         +'<span class="sv" onclick="showShipFromStock(\''+v.qr+'\')" style="flex:1">'
         +label+' <span class="sv-qty">'+v.currentQty+'</span></span>'
-        +'<button onclick="reprintQR(\''+v.qr+'\',\''+sb+'\',\''+sn+'\',\''+sl+'\')"'
+        +'<button onclick="reprintQR(\''+jsArg(v.qr)+'\',\''+sb+'\',\''+sn+'\',\''+sl+'\')"'
         +' style="background:none;border:1px solid var(--bd);border-radius:4px;color:var(--ac);'
         +'font-size:10px;padding:4px 8px;cursor:pointer;font-weight:700">QR印刷</button></div>';
     }).join('');
@@ -818,7 +924,7 @@ function showQRModal(data) {
   data.variants.forEach(function(v, idx) {
     var qrNo = data.qrNos && data.qrNos[idx] ? data.qrNos[idx] : (data.code+'-'+String(idx+1).padStart(3,'0'));
     var label = [v.size, v.color].filter(Boolean).join(' / ') || 'サイズ・カラー未設定';
-    var qrUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=100x100&data='+encodeURIComponent(qrNo);
+    var qrUrl = qrDataUrl(qrNo, 180);
     var tag = document.createElement('div');
     tag.className = 'qr-card-preview';
     tag.innerHTML = '<div class="qcp-id">'+qrNo+'</div>'
@@ -847,7 +953,7 @@ function printQR() {
     var qrNo = data.qrNos && data.qrNos[idx] ? data.qrNos[idx] : (data.code+'-'+String(idx+1).padStart(3,'0'));
     var label = [v.size, v.color].filter(Boolean).join(' / ') || 'サイズ未設定';
     // はがき実寸に合わせて170×170px（100mmに相当）
-    var qrUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=170x170&data='+encodeURIComponent(qrNo);
+    var qrUrl = qrDataUrl(qrNo, 340);
     html += '<div class="qr-card">'
       +'<div class="qc-id">'+qrNo+'</div>'
       +'<img class="qc-img" src="'+qrUrl+'" width="170" height="170">'
@@ -860,24 +966,27 @@ function printQR() {
   printArea.innerHTML = html;
   printArea.style.display = 'block';
   // QR画像の読み込みを待ってから印刷
-  var imgs = printArea.querySelectorAll('img');
-  var loaded = 0;
-  function tryPrint() {
-    loaded++;
-    if (loaded >= imgs.length) {
+  // 画像がそろったら印刷。そろわなくても3秒たったら印刷画面を開く
+  var imgs = Array.prototype.slice.call(printArea.querySelectorAll('img'));
+  var started = false;
+  function startPrint() {
+    if (started) return;
+    started = true;
+    setTimeout(function() {
+      window.print();
       setTimeout(function() {
-        window.print();
-        setTimeout(function() {
-          printArea.style.display = 'none';
-          hideQRModal();
-        }, 1000);
-      }, 300);
-    }
+        printArea.style.display = 'none';
+        hideQRModal();
+      }, 1000);
+    }, 300);
   }
-  if (imgs.length === 0) {
-    setTimeout(function(){ window.print(); setTimeout(function(){ printArea.style.display='none'; hideQRModal(); },1000); },300);
+  var pending = imgs.filter(function(img){ return !img.complete; });
+  if (pending.length === 0) {
+    startPrint();
   } else {
-    imgs.forEach(function(img){ img.onload=tryPrint; img.onerror=tryPrint; });
+    var left = pending.length;
+    pending.forEach(function(img){ img.onload = img.onerror = function(){ if (--left <= 0) startPrint(); }; });
+    setTimeout(startPrint, 3000);
   }
 }
 
@@ -940,10 +1049,10 @@ function renderDetail(d) {
   if (d.variants && d.variants.length > 0) {
     d.variants.forEach(function(v) {
       var label = [v.size, v.color].filter(Boolean).join(' / ') || '—';
-      var qE = (v.qr||'').replace(/'/g,"&#39;");
-      var bE = (d['ブランド']||'').replace(/'/g,"&#39;");
-      var nE = (d['商品名']||'').replace(/'/g,"&#39;");
-      var lE = label.replace(/'/g,"&#39;");
+      var qE = jsArg(v.qr);
+      var bE = jsArg(d['ブランド']);
+      var nE = jsArg(d['商品名']);
+      var lE = jsArg(label);
       variantsHtml +=
         '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--bd)">'
         +'<div>'
@@ -980,9 +1089,9 @@ function renderDetail(d) {
     +'<div class="form-row"><label>入荷日</label>'
     +'<input class="fi" type="date" id="det-arrival" value="'+(d['入荷日']?toDateInput(d['入荷日']):'')+'"></div>'
     +'<div style="margin-top:8px">'
-    +checkRow('det-contacted','事前連絡済み',d['事前連絡済み'])
-    +checkRow('det-taxpaid','関税払済み',d['関税払済み'])
-    +checkRow('det-permit','許可書依頼済み',d['許可書依頼済み'])
+    +checkRow('det-contacted','事前連絡済み',pickVal(d,'事前連絡済み','事前連絡済'))
+    +checkRow('det-taxpaid','関税払済み',pickVal(d,'関税払済み','関税払済'))
+    +checkRow('det-permit','許可書依頼済み',pickVal(d,'許可書依頼済み','許可書依頼済'))
     +'</div>'
     +'<button class="btn btn-primary" style="margin-top:12px" onclick="saveChecklist()">保存する</button>'
     +'</div>'
@@ -1016,8 +1125,10 @@ function renderDetail(d) {
     +'</div>';
 }
 
+// シートの見出しは「事前連絡済」（「み」なし）なので、どちらの名前でも読めるようにする
+function pickVal(d, a, b) { return d[a] !== undefined && d[a] !== '' ? d[a] : d[b]; }
 function checkRow(id, label, checked) {
-  var isChecked = checked === true || checked === 'TRUE' || checked === true;
+  var isChecked = checked === true || String(checked).toUpperCase() === 'TRUE';
   var cls = 'check-row' + (isChecked ? ' done' : '');
   return '<label class="' + cls + '">'
     + '<input type="checkbox" id="' + id + '"' + (isChecked ? ' checked' : '')
@@ -1092,6 +1203,207 @@ async function saveAmounts() {
     if (r.status !== 'ok') throw new Error(r.message);
     toast('✓ 金額を保存しました');
   } catch(e) { toast('保存失敗: '+e.message, true); }
+}
+
+
+// ===== 棚卸 =====
+var IV = { st: null, todo: false, stream: null, last: '', lastAt: 0, busy: false, resId: '', cause: '' };
+var IV_CAUSES = [
+  ['出庫済み・未発送', '実物が多い：出荷処理はしたけど、まだ手元にある（在庫は直さない）', 'plus'],
+  ['出荷登録漏れ', '実物が少ない：送ったのに出荷処理していない（先に出荷画面で登録してから）', 'zero'],
+  ['返品戻し', '実物が多い：返品された物が戻っている（在庫を実数に直す）', 'plus'],
+  ['入荷数の違い', '届いた数と登録した数が違った（在庫を実数に直す）', 'any'],
+  ['破損・汚損', '売れない状態（在庫を実数に直す）', 'any'],
+  ['紛失', '見つからない（在庫を実数に直す）', 'any'],
+  ['数え直し', 'もう一度数える（数え直した数を入れる）', 'any'],
+  ['不明', '調べても分からない（メモ必須・在庫を実数に直す）', 'any'],
+  ['その他', 'メモに理由を書く（在庫を実数に直す）', 'any']
+];
+function ivEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+async function ivLoad(keep) {
+  if (!GAS_URL) { toast('先に接続してください', true); return; }
+  var y = window.scrollY;
+  try {
+    var r = await gasGet({action:'invState'});
+    if (r.status !== 'ok') throw new Error(r.message);
+    IV.st = r.data;
+    ivRender();
+    if (keep) window.scrollTo(0, y);
+  } catch(e) { toast('棚卸の読み込み失敗: '+e.message, true); }
+}
+async function ivStart() {
+  try {
+    var r = await gasGet({action:'invStart'});
+    if (r.status !== 'ok') throw new Error(r.message);
+    IV.st = r.data; ivRender(); toast('棚卸を始めました');
+  } catch(e) { toast('開始できません: '+e.message, true); }
+}
+function ivRender() {
+  var st = IV.st; if (!st) return;
+  var run = !!st.session.id;
+  document.getElementById('ivIdle').style.display = run ? 'none' : 'block';
+  document.getElementById('ivRun').style.display = run ? 'block' : 'none';
+  if (!run) {
+    var ls = st.lastSummary;
+    document.getElementById('ivLast').innerHTML = ls ? ('前回：'+ivEsc(ls.session)+'　'+ls.total+'件中 確定 '+ls.ok+' / 調査中 '+ls.open) : 'まだ棚卸の記録はありません';
+    ivCamStop();
+  } else {
+    var t = st.targets, done = t.filter(function(x){return x.count>=x.book;}).length;
+    var units = t.reduce(function(s,x){return s+x.book;},0), cnt = t.reduce(function(s,x){return s+Math.min(x.count,x.book);},0);
+    document.getElementById('ivProgTxt').textContent = '済 '+done+' / '+t.length+' 商品（'+cnt+' / '+units+' 点）';
+    document.getElementById('ivStarted').textContent = '開始 '+st.session.startedAt;
+    document.getElementById('ivProgBar').style.width = (units ? Math.round(cnt/units*100) : 0)+'%';
+    document.getElementById('ivTodoBtn').style.color = IV.todo ? 'var(--ac)' : '';
+    var q = document.getElementById('ivSearch').value.trim().toLowerCase();
+    var list = t.filter(function(x){
+      if (IV.todo && x.count >= x.book) return false;
+      if (!q) return true;
+      return [x.qr,x.key,x.orderCode,x.brand,x.name,x.label].join(' ').toLowerCase().indexOf(q) >= 0;
+    });
+    document.getElementById('ivList').innerHTML = list.length ? list.map(ivRow).join('') :
+      '<div style="color:var(--t3);font-size:12px;text-align:center;padding:24px">'+(IV.todo?'全部数え終わりました':'該当なし')+'</div>';
+    document.getElementById('ivExtra').innerHTML = st.extras.length ?
+      '<div class="card-t" style="margin-top:12px;color:var(--rd)">帳簿にない／在庫0の物を読んだ</div>'+st.extras.map(ivRow).join('') : '';
+  }
+  var op = st.open || [];
+  document.getElementById('ivOpen').innerHTML = op.length ? '<div class="card"><div class="card-t" style="color:var(--rd)">調査中 '+op.length+'件（タップして原因を記録）</div>'+op.map(function(o){
+    return '<div class="iv-item" style="cursor:pointer" onclick="ivResOpen(\''+jsArg(o.id)+'\')"><div class="iv-info">'
+      +'<div class="iv-qr">'+ivEsc(o.qr)+'　<span style="color:var(--t3)">'+ivEsc(o.session)+'</span></div>'
+      +'<div class="iv-nm">'+ivEsc(o.brand)+' '+ivEsc(o.name)+'</div>'
+      +'<div class="iv-lb">帳簿 '+o.book+' / 実数 '+o.actual+'　<b style="color:var(--rd)">差異 '+(o.diff>0?'+':'')+o.diff+'</b></div></div><span class="iv-tag rd">調査中</span></div>';
+  }).join('')+'</div>' : '';
+}
+function ivRow(x) {
+  var cls = x.count > x.book ? 'over' : (x.count === x.book && x.book > 0 ? 'done' : '');
+  var tag = x.count === x.book && x.book > 0 ? '<span class="iv-tag gn">✓済</span>' : (x.count > x.book ? '<span class="iv-tag rd">多い</span>' : '');
+  if (x.manual) tag += '<span class="iv-tag bl">手入力</span>';
+  if (x.note) tag += '<span class="iv-tag rd">'+ivEsc(x.note)+'</span>';
+  var k = jsArg(x.key);
+  return '<div class="iv-item '+cls+'" id="iv-'+ivEsc(x.key)+'"><div class="iv-info">'
+    +'<div class="iv-qr">'+ivEsc(x.qr || x.key)+tag+'</div>'
+    +'<div class="iv-nm">'+ivEsc(x.brand)+' '+ivEsc(x.name)+'</div>'
+    +'<div class="iv-lb">'+ivEsc(x.label || '—')+'</div></div>'
+    +'<button class="iv-pm" onclick="ivAdd(\''+k+'\',-1,\'手入力\')">−</button>'
+    +'<div class="iv-cnt">'+x.count+'<span style="color:var(--t3);font-size:11px">/'+x.book+'</span></div>'
+    +'<button class="iv-pm" onclick="ivAdd(\''+k+'\',1,\'手入力\')">＋</button></div>';
+}
+function ivApply(d) {
+  var st = IV.st, hit = null;
+  st.targets.concat(st.extras).forEach(function(x){ if (x.key === d.key) hit = x; });
+  if (hit) { hit.count = d.count; }
+  else if (d.count > 0) st.extras.push({ key:d.key, qr:d.qr||d.key, orderCode:'', brand:d.brand, name:d.name, label:d.label, book:d.book, count:d.count, manual:false, note: d.inTarget ? '' : '対象外の商品' });
+  return hit;
+}
+async function ivAdd(key, delta, method) {
+  if (IV.busy) return; IV.busy = true;
+  try {
+    var r = await gasGet({action:'invScan', code:key, delta:delta, method:method});
+    if (r.status !== 'ok') throw new Error(r.message);
+    var hit = ivApply(r.data);
+    if (hit && method === '手入力' && delta > 0) hit.manual = true;
+    ivRender();
+    var el = document.getElementById('iv-'+r.data.key);
+    if (el) { el.classList.add('flash'); setTimeout(function(){ el.classList.remove('flash'); }, 600); }
+    return r.data;
+  } catch(e) { toast(e.message, true); }
+  finally { IV.busy = false; }
+}
+function ivToggleTodo(){ IV.todo = !IV.todo; ivRender(); }
+
+function ivCamToggle(){ if (IV.stream) ivCamStop(); else ivCamStart(); }
+function ivCamStart() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast('このブラウザではカメラが使えません', true); return; }
+  navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}}).then(function(stream){
+    IV.stream = stream;
+    var v = document.getElementById('ivVideo'); v.srcObject = stream; v.play();
+    document.getElementById('ivCamArea').style.display = 'block';
+    document.getElementById('ivCamBtn').textContent = '■ カメラを止める';
+    setTimeout(ivFrame, 400);
+  }).catch(function(e){ toast('カメラ失敗: '+e.message, true); });
+}
+function ivCamStop() {
+  if (IV.stream) { IV.stream.getTracks().forEach(function(t){t.stop();}); IV.stream = null; }
+  var a = document.getElementById('ivCamArea'); if (a) a.style.display = 'none';
+  var b = document.getElementById('ivCamBtn'); if (b) b.textContent = '📷 QRで数える';
+}
+async function ivFrame() {
+  if (!IV.stream) return;
+  var v = document.getElementById('ivVideo');
+  if (v.readyState === v.HAVE_ENOUGH_DATA) {
+    var c = document.getElementById('ivCanvas');
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    var ctx = c.getContext('2d'); ctx.drawImage(v, 0, 0);
+    var code = null;
+    try { code = jsQR(ctx.getImageData(0,0,c.width,c.height).data, c.width, c.height); } catch(e) {}
+    var now = Date.now();
+    if (code && code.data) {
+      var txt = String(code.data).trim();
+      // 同じQRが写り続けている間は数えない（外してもう一度写すと次の1個）
+      if (txt === IV.last && now - IV.lastAt < 1500) { IV.lastAt = now; }
+      else if (!IV.busy) {
+        IV.last = txt; IV.lastAt = now;
+        if (navigator.vibrate) navigator.vibrate(80);
+        var d = await ivAdd(txt, 1, 'QR');
+        var ls = document.getElementById('ivLastScan');
+        if (d) { ls.style.color = d.count > d.book ? 'var(--rd)' : 'var(--gn)'; ls.textContent = '✓ '+d.key+'　'+d.brand+' '+d.name+'　'+d.count+'/'+d.book+(d.count > d.book ? '（帳簿より多い）' : ''); }
+        else { ls.style.color = 'var(--rd)'; ls.textContent = '× '+txt+' は数えられませんでした'; }
+        IV.lastAt = Date.now();
+      }
+    }
+  }
+  setTimeout(ivFrame, 150);
+}
+
+function ivCloseAsk() {
+  var st = IV.st;
+  var short = st.targets.filter(function(x){return x.count < x.book;});
+  var over = st.targets.filter(function(x){return x.count > x.book;}).length + st.extras.length;
+  var msg = '棚卸を締めますか？\n\n'+(short.length ? '・数が足りない／未カウント：'+short.length+'件\n' : '')+(over ? '・帳簿より多い：'+over+'件\n' : '')
+    +((short.length || over) ? '\nこれらは「調査中」になります。原因を付けて確定するまで在庫は変わりません。' : '全部一致しています。');
+  if (!confirm(msg)) return;
+  ivClose();
+}
+async function ivClose() {
+  try {
+    ivCamStop();
+    var r = await gasGet({action:'invClose'});
+    if (r.status !== 'ok') throw new Error(r.message);
+    toast('締めました：'+r.data.total+'件（調査中 '+r.data.open+'）／'+r.data.sheet);
+    ivLoad();
+  } catch(e) { toast('締められません: '+e.message, true); }
+}
+
+function ivResOpen(id) {
+  var o = (IV.st.open || []).filter(function(x){return x.id === id;})[0]; if (!o) return;
+  IV.resId = id; IV.cause = '';
+  document.getElementById('ivResInfo').innerHTML = '<b>'+ivEsc(o.qr)+'</b>　'+ivEsc(o.brand)+' '+ivEsc(o.name)+'<br>帳簿 '+o.book+' / 実数 '+o.actual+'　<b style="color:var(--rd)">差異 '+(o.diff>0?'+':'')+o.diff+'</b>'+(o.memo ? '<br><span style="color:var(--t2)">'+ivEsc(o.memo)+'</span>' : '');
+  document.getElementById('ivCauses').innerHTML = IV_CAUSES.filter(function(c){
+    return c[2] === 'any' || (c[2] === 'plus' && o.diff > 0) || (c[2] === 'zero' && o.diff < 0);
+  }).map(function(c){
+    return '<button class="iv-cause" data-c="'+ivEsc(c[0])+'" onclick="ivPick(this)">'+ivEsc(c[0])+'<small>'+ivEsc(c[1])+'</small></button>';
+  }).join('');
+  document.getElementById('ivResMemo').value = '';
+  document.getElementById('ivRecount').value = '';
+  document.getElementById('ivRecountRow').style.display = 'none';
+  document.getElementById('ivResModal').classList.add('show');
+}
+function ivPick(b) {
+  document.querySelectorAll('.iv-cause').forEach(function(x){x.classList.remove('sel');});
+  b.classList.add('sel'); IV.cause = b.getAttribute('data-c');
+  document.getElementById('ivRecountRow').style.display = IV.cause === '数え直し' ? 'block' : 'none';
+}
+async function ivResolve() {
+  if (!IV.cause) { toast('原因を選んでください', true); return; }
+  var p = {action:'invResolve', id:IV.resId, cause:IV.cause, memo:document.getElementById('ivResMemo').value.trim()};
+  if (IV.cause === '数え直し') p.actual = document.getElementById('ivRecount').value;
+  try {
+    var r = await gasGet(p);
+    if (r.status !== 'ok') throw new Error(r.message);
+    document.getElementById('ivResModal').classList.remove('show');
+    toast('記録しました：'+r.data.state);
+    ivLoad(true);
+  } catch(e) { toast(e.message, true); }
 }
 
 // ===== トースト =====
@@ -1191,6 +1503,10 @@ function toast(msg, isErr) {
   <button class="nav-btn" data-page="scan" onclick="showPage('scan')">
     <span class="nav-icon">📷</span>
     <span class="nav-lbl">出荷</span>
+  </button>
+  <button class="nav-btn" data-page="inv" onclick="showPage('inv')">
+    <span class="nav-icon">📋</span>
+    <span class="nav-lbl">棚卸</span>
   </button>
 </div>
 
