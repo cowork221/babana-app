@@ -467,6 +467,113 @@ function badge(key){
   if(r.state==='調査中')return '<span class="tag alert">調査中 差異'+(r.diff>0?'+':'')+r.diff+'</span><button class="btn ng" style="padding:4px 8px;font-size:11px" data-id="'+esc(r.id)+'" onclick="openRes(this.dataset.id)">原因を入れる</button>';
   return '';
 }
+
+// ===== 出品数のおすすめ（同じ在庫を取り合うセットを、余りが一番少なくなるように配分） =====
+function parseUnitV(u,allVars){
+  var take={},order=[],choose=0;
+  String(u.variant||'').split(/[+＋]/).map(function(x){return x.trim();}).filter(function(x){return x;}).forEach(function(x){
+    var c=x.match(/^(どれか|おまかせ)\s*[×xX\*＊]?\s*(\d+)$/);
+    if(c){choose+=Number(c[2]);return;}
+    if(/^(どれか|おまかせ)/.test(x))return;
+    var m=x.match(/^(.*?)\s*[×xX\*＊]\s*(\d+)$/);
+    var v=(m?m[1]:x).trim(),w=m?Number(m[2]):1;
+    if(!v||!(w>0))return;
+    if(!(v in take)){take[v]=0;order.push(v);}
+    take[v]+=w;
+  });
+  // 「ライトブルー」だけで入数5なら、1セットでライトブルーを5足使う（サーバーと同じ考え方）
+  var sumW=choose;order.forEach(function(v){sumW+=take[v];});
+  var per=sumW>0?(Number(u.qty)||0)/sumW:0;
+  if(!(per>0)||Math.floor(per)!==per)per=0;
+  order.forEach(function(v){take[v]=take[v]*per;});
+  var pool=choose>0?(order.length?order.slice():allVars.slice()):[];
+  return {take:take,choose:choose*per,pool:pool,ok:per>0};
+}
+function planOf(s){
+  var res={n:{},left:{},shared:false};
+  var units=s.units||[];
+  if(!units.length)return res;
+  var stock={},allVars=[];
+  if(s.hasVariants){(s.variants||[]).forEach(function(v){stock[v.name]=Math.max(0,v.stock);allVars.push(v.name);});stock['']=Math.max(0,s.free||0);}
+  else stock['']=Math.max(0,s.stock||0);
+  var D=units.map(function(u){
+    var ub=Math.max(0,Number(u.canMake)||0);
+    if(!u.variant){var t={};t['']=Number(u.qty)||0;return {u:u,take:t,choose:0,pool:[],ub:(t['']>0?ub:0),size:Number(u.qty)||0};}
+    var p=parseUnitV(u,allVars);var size=p.choose;Object.keys(p.take).forEach(function(k){size+=p.take[k];});
+    return {u:u,take:p.take,choose:p.choose,pool:p.pool,ub:(p.ok?ub:0),size:size};
+  });
+  // 在庫を共有しているセット同士をグループにする
+  var res2=D.map(function(d){return Object.keys(d.take).concat(d.pool);});
+  var grp=D.map(function(_,i){return i;});
+  var find=function(i){while(grp[i]!==i)i=grp[i]=grp[grp[i]];return i;};
+  for(var i=0;i<D.length;i++)for(var j=i+1;j<D.length;j++){
+    if(res2[i].some(function(r){return res2[j].indexOf(r)>=0;})){grp[find(i)]=find(j);}
+  }
+  var groups={};D.forEach(function(d,i){var g=find(i);(groups[g]=groups[g]||[]).push(i);});
+  Object.keys(groups).forEach(function(g){
+    var idx=groups[g];
+    if(idx.length>1&&idx.filter(function(i){return D[i].ub>0;}).length>1)res.shared=true;
+    var best=solveGroup(idx.map(function(i){return D[i];}),stock);
+    idx.forEach(function(i,k){res.n[D[i].u.code]=best[k];});
+  });
+  // 配分どおりに全部売れたときの余り
+  var used={};
+  D.forEach(function(d){var n=res.n[d.u.code]||0;Object.keys(d.take).forEach(function(v){used[v]=(used[v]||0)+d.take[v]*n;});});
+  var chooseLeft=D.reduce(function(a,d){return a+d.choose*(res.n[d.u.code]||0);},0);
+  Object.keys(stock).forEach(function(v){var l=stock[v]-(used[v]||0);if(l>0)res.left[v]=l;});
+  // 「どれか」の分は残りの多い色から引く
+  while(chooseLeft>0){var bv=null;Object.keys(res.left).forEach(function(v){if(v!==''&&(bv===null||res.left[v]>res.left[bv]))bv=v;});if(bv===null)break;res.left[bv]--;if(!res.left[bv])delete res.left[bv];chooseLeft--;}
+  return res;
+}
+function feasible(G,cnt,stock){
+  var used={};
+  for(var k=0;k<G.length;k++){var t=G[k].take;for(var v in t){used[v]=(used[v]||0)+t[v]*cnt[k];if(used[v]>(stock[v]||0))return false;}}
+  var rem=function(v){return (stock[v]||0)-(used[v]||0);};
+  var totalC=0,union={};
+  for(k=0;k<G.length;k++){
+    if(!G[k].choose||!cnt[k])continue;
+    var need=G[k].choose*cnt[k],have=0;
+    G[k].pool.forEach(function(v){have+=rem(v);union[v]=1;});
+    if(need>have)return false;
+    totalC+=need;
+  }
+  var uh=0;Object.keys(union).forEach(function(v){uh+=rem(v);});
+  return totalC<=uh;
+}
+function betterPlan(a,b){ // a が b より良いか
+  if(!b)return true;
+  if(a.used!==b.used)return a.used>b.used;
+  if(a.live!==b.live)return a.live>b.live;
+  if(a.min!==b.min)return a.min>b.min;
+  return a.sum<b.sum;
+}
+function scorePlan(G,cnt){
+  var used=0,live=0,min=Infinity,sum=0;
+  G.forEach(function(d,k){used+=d.size*cnt[k];sum+=cnt[k];if(d.ub>0){if(cnt[k]>0)live++;if(cnt[k]<min)min=cnt[k];}});
+  return {used:used,live:live,min:(min===Infinity?0:min),sum:sum};
+}
+function solveGroup(G,stock){
+  var combos=G.reduce(function(a,d){return a*(d.ub+1);},1);
+  var cnt=G.map(function(){return 0;});
+  if(combos<=2000000){
+    var best=null,bestCnt=cnt.slice();
+    var rec=function(k){
+      if(k===G.length){if(!feasible(G,cnt,stock))return;var sc=scorePlan(G,cnt);if(betterPlan(sc,best)){best=sc;bestCnt=cnt.slice();}return;}
+      for(var n=0;n<=G[k].ub;n++){cnt[k]=n;if(!feasible(G,cnt.map(function(c,i){return i<=k?c:0;}),stock))break;rec(k+1);}
+      cnt[k]=0;
+    };
+    rec(0);
+    return bestCnt;
+  }
+  // 組み合わせが多すぎるときは、少ないセットから1つずつ足していく
+  var moved=true;
+  while(moved){
+    moved=false;
+    var order=G.map(function(_,k){return k;}).sort(function(x,y){return cnt[x]-cnt[y]||G[y].size-G[x].size;});
+    for(var o=0;o<order.length;o++){var k=order[o];if(cnt[k]>=G[k].ub)continue;cnt[k]++;if(feasible(G,cnt,stock)){moved=true;break;}cnt[k]--;}
+  }
+  return cnt;
+}
 function renderStock(){
   var q=$('q').value.trim().toLowerCase(),only=$('onlyTodo').checked;
   // 進み具合（絞り込みに関係なく全体で数える）
@@ -480,24 +587,36 @@ function renderStock(){
   }).join('')+'</div>':'';
   var list=STOCK.filter(function(s){return !q||(s.name+s.sku).toLowerCase().indexOf(q)>=0;});
   if(only)list=list.filter(function(s){return linesOf(s).some(function(l){return !isDone(l.key);});});
-  var unitTag=function(u){return '<span class="tag">'+esc(u.label||'(販売名なし)')+'：あと'+u.canMake+'</span>';};
+  var unitTag=function(u,plan){
+    var n=plan&&plan.shared?plan.n[u.code]:null;
+    if(n===null||n===undefined)return '<span class="tag">'+esc(u.label||'(販売名なし)')+'：あと'+u.canMake+'</span>';
+    return '<span class="tag"'+(n===0?' style="opacity:.6"':'')+'>'+esc(u.label||'(販売名なし)')+'：<b>出品数 '+n+'</b></span>';
+  };
+  var planNote=function(plan){
+    if(!plan||!plan.shared)return '';
+    var ks=Object.keys(plan.left);
+    return '<div class="muted" style="margin-top:6px;line-height:1.5">同じ在庫を複数のセットで分け合っています。メルカリ・ヤフフリの在庫は「出品数」に合わせてください（この数なら売れすぎません）。'+
+      (ks.length?'<br>全部売れたときの余り：'+ks.map(function(k){return esc(k||'柄・色なし')+' '+plan.left[k];}).join('、'):'<br>全部売れると、ちょうど使い切ります。')+'</div>';
+  };
   var btn=function(s,l,small){return '<button class="btn g" style="'+(small?'padding:5px 8px;font-size:11px':'margin-top:6px;padding:6px 10px;font-size:12px')+'" data-sku="'+esc(s.sku)+'" data-now="'+l.now+'" data-vmode="'+(l.vmode?'1':'')+'" data-v="'+esc(l.variant)+'" data-label="'+esc(l.label)+'" onclick="countBtn(this)">'+(small?'棚卸':'棚卸（数えた数を入れる）')+'</button>';};
   $('stockList').innerHTML=list.length?list.map(function(s){
     var lines=linesOf(s);
+    var plan=planOf(s);
+    var tag=function(u){return unitTag(u,plan);};
     var head='<div class="item"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="name">'+esc(s.name)+'</div><div class="muted">'+esc(s.sku)+(s.status?'／'+esc(s.status):'')+(s.pending?'／未入荷 '+s.pending:'')+'</div>'+
       (s.needOrder?'<span class="tag alert">発注目安（発注点 '+s.reorderPoint+'）</span>':'')+'</div><div class="stock">'+s.stock+'</div></div>';
     if(!s.hasVariants){
       var l=lines[0];
-      return head+'<div>'+s.units.map(unitTag).join('')+'</div><div class="row" style="flex-wrap:wrap">'+btn(s,l,false)+badge(l.key)+'</div></div>';
+      return head+'<div>'+s.units.map(tag).join('')+'</div>'+planNote(plan)+'<div class="row" style="flex-wrap:wrap">'+btn(s,l,false)+badge(l.key)+'</div></div>';
     }
     var vh=lines.filter(function(l){return !only||!isDone(l.key);}).map(function(l){
       var us=l.target==='柄・色なし'?s.units.filter(function(u){return !u.variant;}):s.units.filter(function(u){return u.variant===l.target;});
-      return '<div class="vrow"><div><div class="vn'+(l.target==='柄・色なし'?' muted':'')+'">'+esc(l.label)+'</div><div>'+us.map(unitTag).join('')+badge(l.key)+'</div></div>'+
+      return '<div class="vrow"><div><div class="vn'+(l.target==='柄・色なし'?' muted':'')+'">'+esc(l.label)+'</div><div>'+us.map(tag).join('')+badge(l.key)+'</div></div>'+
         '<div class="row" style="width:auto"><span class="vs">'+l.now+'</span>'+btn(s,l,true)+'</div></div>';
     }).join('');
     var mixed=s.units.filter(function(u){return u.mixed||(u.parts||[]).length>1;});
-    if(mixed.length&&!only)vh+='<div class="vrow"><div><div class="vn">色を混ぜたセット</div><div>'+mixed.map(unitTag).join('')+'</div></div></div>';
-    return head+vh+'</div>';
+    if(mixed.length&&!only)vh+='<div class="vrow"><div><div class="vn">色を混ぜたセット</div><div>'+mixed.map(tag).join('')+'</div></div></div>';
+    return head+vh+planNote(plan)+'</div>';
   }).join(''):'<div class="muted">'+(only?'全部終わっています':'該当なし')+'</div>';
 }
 function countBtn(b){countIn(b.dataset.sku,Number(b.dataset.now),b.dataset.vmode==='1',b.dataset.v,b.dataset.label);}
